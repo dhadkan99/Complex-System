@@ -1,70 +1,40 @@
-using System.Collections;
 using System.Collections.Generic;
 using UnityEngine;
 
 public class PathfindingTester : MonoBehaviour
 {
-    [Header("Agent Info")]
-    [SerializeField] private string agentName = "SportCar_1";
-    public string AgentName => agentName;
+    [SerializeField] private GameObject startNode;
 
-    [Header("Pathfinding")]
     private AStarManager aStarManager = new AStarManager();
     private List<GameObject> waypoints = new();
     private List<Connection> path = new();
-    public int CurrentTargetIndex => currentTarget;
 
-    [SerializeField] private GameObject start;
-    [SerializeField] private GameObject end;
-
-    [Header("Movement")]
-    [SerializeField] private float inputSpeed = 15f;
-    [SerializeField] private float acceleration = 8f;
-    [SerializeField] private float deceleration = 12f;
-
-    [Header("Parcels")]
-    [SerializeField] private int parcelCount = 4;
-    [SerializeField] private GameObject parcelPrefab;
-    [SerializeField] private float dropSpacing = 0.5f;
-    [SerializeField] private float dropHeight = 2f;
-    [SerializeField] private float dropDuration = 0.5f;
-    [SerializeField] private float dropDelay = 0.1f;
-
-    private float baseSpeed;
     private float currentSpeed;
     private float targetSpeed;
-
-    private int initialParcelCount;
     private int currentTarget;
-    private int moveDirection = 1;
 
-    private bool delivered;
-    private bool waitingAtGoal;
+    public bool externallyControlled = false;
     private bool finished;
 
-    private float waitTimer;
+    private AgentUIData uiData;
     private float totalPathDistance;
 
-    public bool agentMove = true;
-    public bool externallyControlled = false;
+    [SerializeField] private float acceleration = 10f;
 
-    private AgentUIData uiData;
+    private float timeElapsed;
+    private Vector3 lastPosition;
 
-    public float CurrentSpeed => currentSpeed;
-    public float TotalPathDistance => totalPathDistance;
-
-    void Start()
+    void Awake()
     {
-        baseSpeed = inputSpeed;
-        initialParcelCount = parcelCount;
-        targetSpeed = baseSpeed;
-
+        enabled = false;
         uiData = GetComponent<AgentUIData>();
-        if (uiData)
-        {
-            uiData.agentName = agentName;
-            uiData.status = "In Progress";
-        }
+        BuildGraph();
+    }
+
+    void BuildGraph()
+    {
+        waypoints.Clear();
+        aStarManager = new AStarManager();
 
         foreach (GameObject wp in GameObject.FindGameObjectsWithTag("waypoint"))
             if (wp.GetComponent<VisGraphWaypointManager>())
@@ -74,240 +44,145 @@ public class PathfindingTester : MonoBehaviour
         {
             var w = wp.GetComponent<VisGraphWaypointManager>();
             foreach (VisGraphConnection c in w.Connections)
+            {
                 if (c.ToNode)
+                {
                     aStarManager.AddConnection(new Connection
                     {
                         FromNode = wp,
                         ToNode = c.ToNode
                     });
+                }
+            }
         }
+    }
 
-        path = aStarManager.PathfindAStar(start, end);
+    public void EnableReturnPath(float inheritedSpeed)
+    {
+        if (!startNode) return;
+
+        enabled = true;
+        externallyControlled = false;
+        finished = false;
+
+        currentSpeed = 0f;
+        targetSpeed = inheritedSpeed;
+
+        GameObject currentNode = FindClosestWaypoint();
+        path = aStarManager.PathfindAStar(currentNode, startNode);
+        currentTarget = 0;
+
         CalculatePathDistance();
-        UpdateSpeed();
+
+        timeElapsed = 0f;
+        lastPosition = transform.position;
+
+        if (uiData)
+            uiData.status = "Returning (A*)";
     }
 
     void Update()
     {
-        if (finished)
-        {
-            currentSpeed = 0f;
-            targetSpeed = 0f;
-            UpdateUI();
+        if (finished || externallyControlled || path == null || path.Count == 0)
             return;
-        }
 
-        if (waitingAtGoal)
-        {
-            currentSpeed = 0f;
-            targetSpeed = 0f;
+        timeElapsed += Time.deltaTime;
 
-            waitTimer -= Time.deltaTime;
-            if (waitTimer <= 0f)
-            {
-                waitingAtGoal = false;
-                moveDirection = -1;
-                currentTarget = path.Count - 1;
-                agentMove = true;
-                UpdateSpeed();
+        float frameDist = Vector3.Distance(transform.position, lastPosition);
+        uiData.distance += frameDist;
+        lastPosition = transform.position;
 
-                if (uiData) uiData.status = "Returning";
-            }
+        uiData.timeElapsed = timeElapsed;
 
-            UpdateUI();
-            return;
-        }
-
-        if (!agentMove || externallyControlled || path == null || path.Count == 0)
-        {
-            currentSpeed = 0f;
-            targetSpeed = 0f;
-            UpdateUI();
-            return;
-        }
-
-        SmoothSpeed();
-
-        Vector3 targetPos = moveDirection > 0
-            ? path[currentTarget].ToNode.transform.position
-            : path[currentTarget].FromNode.transform.position;
-
+        Vector3 targetPos = path[currentTarget].ToNode.transform.position;
         targetPos.y = transform.position.y;
 
         Vector3 dir = targetPos - transform.position;
         float dist = dir.magnitude;
-        dir.y = 0;
 
-        if (dir.sqrMagnitude > 0.001f)
+        if (dir.sqrMagnitude > 0.01f)
+        {
             transform.rotation = Quaternion.Slerp(
                 transform.rotation,
                 Quaternion.LookRotation(dir),
-                6f * Time.deltaTime);
+                6f * Time.deltaTime
+            );
+        }
+
+        currentSpeed = Mathf.MoveTowards(
+            currentSpeed,
+            targetSpeed,
+            acceleration * Time.deltaTime
+        );
 
         transform.position += dir.normalized * currentSpeed * Time.deltaTime;
 
-        if (dist < 1f)
+        if (dist < 0.7f)
         {
-            currentTarget += moveDirection;
+            currentTarget++;
 
-            if (currentTarget >= path.Count && !delivered)
-            {
-                delivered = true;
-                StartCoroutine(DropParcelsAnimated());
-
-                agentMove = false;
-                waitingAtGoal = true;
-                waitTimer = 0.5f;
-
-                if (uiData) uiData.status = "Delivering";
-                UpdateUI();
-                return;
-            }
-
-            if (currentTarget < 0 && delivered)
+            if (currentTarget >= path.Count)
             {
                 finished = true;
-                agentMove = false;
                 currentSpeed = 0f;
-                targetSpeed = 0f;
 
-                if (uiData) uiData.status = "Completed";
-                UpdateUI();
-                return;
+                if (uiData)
+                    uiData.status = "Completed";
             }
         }
 
         UpdateUI();
     }
 
-    IEnumerator DropParcelsAnimated()
+    GameObject FindClosestWaypoint()
     {
-        if (!parcelPrefab || parcelCount <= 0) yield break;
+        GameObject closest = null;
+        float min = Mathf.Infinity;
 
-        Vector3 basePos = transform.position - transform.right * 1.2f;
-        int amount = parcelCount;
-
-        for (int i = 0; i < amount; i++)
+        foreach (var wp in waypoints)
         {
-            Vector3 dropPos = basePos + (-transform.right * i * dropSpacing);
-            GameObject parcel = Instantiate(parcelPrefab, dropPos + Vector3.up * dropHeight, Quaternion.identity);
-            StartCoroutine(AnimateParcelDrop(parcel, dropPos));
-
-            yield return new WaitForSeconds(dropDelay);
+            float d = Vector3.Distance(transform.position, wp.transform.position);
+            if (d < min)
+            {
+                min = d;
+                closest = wp;
+            }
         }
-
-        parcelCount = 0;
-        UpdateSpeed();
-    }
-
-    IEnumerator AnimateParcelDrop(GameObject parcel, Vector3 targetPos)
-    {
-        Vector3 startPos = parcel.transform.position;
-        float timer = 0f;
-
-        while (timer < dropDuration)
-        {
-            timer += Time.deltaTime;
-            float t = timer / dropDuration;
-            t = Mathf.SmoothStep(0f, 1f, t);
-            parcel.transform.position = Vector3.Lerp(startPos, targetPos, t);
-            yield return null;
-        }
-
-        parcel.transform.position = targetPos;
-
-        Rigidbody rb = parcel.GetComponent<Rigidbody>();
-        if (rb)
-        {
-            rb.isKinematic = false;
-            rb.AddForce(Vector3.up * 1f, ForceMode.Impulse);
-        }
-    }
-
-    void SmoothSpeed()
-    {
-        float rate = targetSpeed > currentSpeed ? acceleration : deceleration;
-        currentSpeed = Mathf.MoveTowards(currentSpeed, targetSpeed, rate * Time.deltaTime);
-    }
-
-    void UpdateSpeed()
-    {
-        int dropped = initialParcelCount - parcelCount;
-        float modifier = 1f + dropped * 0.1f;
-        modifier = Mathf.Clamp(modifier, 0.1f, 1.9f);
-        targetSpeed = baseSpeed * modifier;
-    }
-
-    public void StopAgent()
-    {
-        agentMove = false;
-        currentSpeed = 0f;
-        targetSpeed = 0f;
-    }
-
-    public void ResumeAgent()
-    {
-        agentMove = true;
-        UpdateSpeed();
+        return closest;
     }
 
     void CalculatePathDistance()
     {
         totalPathDistance = 0f;
-        if (path == null) return;
-
         foreach (Connection c in path)
+        {
             totalPathDistance += Vector3.Distance(
                 c.FromNode.transform.position,
-                c.ToNode.transform.position);
+                c.ToNode.transform.position
+            );
+        }
     }
 
     void UpdateUI()
     {
         if (!uiData) return;
 
-        uiData.agentName = agentName;
         uiData.speed = currentSpeed;
-        uiData.parcels = parcelCount;
-        uiData.distance = totalPathDistance;
+        uiData.parcels = 0;
     }
 
-   void OnDrawGizmos()
-{
-    if (path == null || path.Count == 0) return;
-
-    Gizmos.color = Color.white;
-
-#if UNITY_EDITOR
-    UnityEditor.Handles.color = Color.white;
-#endif
-
-    foreach (Connection c in path)
+    void OnDrawGizmos()
     {
-        if (!c.FromNode || !c.ToNode) continue;
+        if (path == null) return;
 
-        // Draw the line for the path
-        Gizmos.DrawLine(c.FromNode.transform.position, c.ToNode.transform.position);
-
-        // Draw spheres at the nodes
-        Gizmos.DrawSphere(c.FromNode.transform.position, 0.15f);
-        Gizmos.DrawSphere(c.ToNode.transform.position, 0.15f);
-
-#if UNITY_EDITOR
-        // Draw waypoint names above the nodes
-        UnityEditor.Handles.Label(c.FromNode.transform.position + Vector3.up * 0.5f,
-            c.FromNode.name);
-        UnityEditor.Handles.Label(c.ToNode.transform.position + Vector3.up * 0.5f,
-            c.ToNode.name);
-#endif
-    }
-}
-
-
-    public Vector3 CurrentTargetPosition()
-    {
-        if (currentTarget >= 0 && currentTarget < path.Count)
-            return path[currentTarget].ToNode.transform.position;
-        return transform.position + transform.forward;
+        Gizmos.color = Color.green;
+        foreach (Connection c in path)
+        {
+            if (c.FromNode && c.ToNode)
+                Gizmos.DrawLine(
+                    c.FromNode.transform.position,
+                    c.ToNode.transform.position
+                );
+        }
     }
 }

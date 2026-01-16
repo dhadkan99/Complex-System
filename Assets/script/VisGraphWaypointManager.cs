@@ -19,7 +19,7 @@ public class VisGraphWaypointManager : MonoBehaviour
     [SerializeField]
     private WaypointPropsList waypointType = WaypointPropsList.Standard;
 
-    private const bool displayType = false;
+    private bool displayType = false;
     private bool objectSelected = false;
     private const bool displayText = true;
     private string infoText = "";

@@ -3,10 +3,14 @@ using UnityEngine;
 public class RaycastAvoidanceMover : MonoBehaviour
 {
     private PathfindingTester self;
+    private ACOAgentController aco;
     private AgentUIData selfUI;
-    private SimpleUIUpdater tableUI;
+   
 
-    public float rayDistance = 6f;
+    public float frontRayDistance = 6f;
+    public float backRayDistance = 4f;
+    public float sideRayDistance = 5f;
+
     public float sideOffset = 2f;
     public float sideMoveSpeed = 4f;
     public float returnSpeed = 4f;
@@ -22,61 +26,101 @@ public class RaycastAvoidanceMover : MonoBehaviour
     private string avoidedAgentName = "";
 
     void Start()
-    {
-        self = GetComponent<PathfindingTester>();
-        selfUI = GetComponent<AgentUIData>();
-        tableUI = FindObjectOfType<SimpleUIUpdater>();
-    }
-
+   {
+    self = GetComponent<PathfindingTester>();
+    aco = GetComponent<ACOAgentController>();
+    selfUI = GetComponent<AgentUIData>();
+}
     void Update()
     {
         switch (state)
         {
-            case State.Idle: Detect(); break;
-            case State.SideStep: MoveSide(); break;
-            case State.Waiting: Wait(); break;
-            case State.Returning: ReturnToLane(); break;
+            case State.Idle:
+                Detect();
+                break;
+
+            case State.SideStep:
+                MoveSide();
+                break;
+
+            case State.Waiting:
+                Wait();
+                break;
+
+            case State.Returning:
+                ReturnToLane();
+                break;
         }
     }
 
     void Detect()
     {
-        RaycastHit hit;
-        if (Physics.Raycast(transform.position + Vector3.up * 0.4f,
-            transform.forward, out hit, rayDistance))
-        {
-            AgentUIData other = hit.collider.GetComponent<AgentUIData>();
-            if (other && other != selfUI)
-            {
-                avoidedAgentName = other.agentName;
-                StartAvoid();
-            }
-        }
+        if (self && self.externallyControlled) return;
+
+        Vector3 origin = transform.position + Vector3.up * 0.4f;
+
+        if (CheckRay(origin, transform.forward, frontRayDistance)) return;
+        if (CheckRay(origin, -transform.forward, backRayDistance)) return;
+
+        if (CheckRay(origin, transform.forward + transform.right * 0.5f, sideRayDistance)) return;
+        if (CheckRay(origin, transform.forward - transform.right * 0.5f, sideRayDistance)) return;
+
+        if (CheckRay(origin, -transform.forward + transform.right * 0.5f, backRayDistance)) return;
+        if (CheckRay(origin, -transform.forward - transform.right * 0.5f, backRayDistance)) return;
     }
 
-    void StartAvoid()
+    bool CheckRay(Vector3 origin, Vector3 direction, float distance)
     {
-        state = State.SideStep;
-        self.externallyControlled = true;
-        self.StopAgent();
+        RaycastHit hit;
 
-        lanePos = transform.position;
-        sidePos = lanePos + transform.right * sideOffset;
+        if (!Physics.Raycast(origin, direction.normalized, out hit, distance))
+            return false;
 
-        selfUI.status = "Avoiding";
+        AgentUIData otherUI = hit.collider.GetComponent<AgentUIData>();
+        if (!otherUI || otherUI == selfUI)
+            return false;
 
-        if (tableUI)
-        {
-            tableUI.SetCollisionMessage(
-                $"{selfUI.agentName} avoided collision with {avoidedAgentName}"
-            );
-        }
+        ACOAgentController otherACO = hit.collider.GetComponent<ACOAgentController>();
+        if (!otherACO || !aco)
+            return false;
+
+        float selfSpeed = aco.GetCurrentSpeed();
+        float otherSpeed = otherACO.GetCurrentSpeed();
+
+        if (selfSpeed >= otherSpeed)
+            return false;
+
+        avoidedAgentName = otherUI.agentName;
+        StartAvoid(direction);
+        return true;
     }
+
+    void StartAvoid(Vector3 hitDirection)
+    {
+    state = State.SideStep;
+
+    if (self) self.externallyControlled = true;
+    if (aco) aco.enabled = false;
+    if (self) self.enabled = false;
+
+    lanePos = transform.position;
+
+    Vector3 sideDir = Vector3.Cross(Vector3.up, hitDirection).normalized;
+    sidePos = lanePos + sideDir * sideOffset;
+
+    if (selfUI) selfUI.status = "Avoiding";
+
+    FindObjectOfType<LiveStatusGUI>()
+        ?.SetCollisionMessage($"{selfUI.agentName} Avoided the collision with   {avoidedAgentName}");
+}
 
     void MoveSide()
     {
         transform.position = Vector3.MoveTowards(
-            transform.position, sidePos, sideMoveSpeed * Time.deltaTime);
+            transform.position,
+            sidePos,
+            sideMoveSpeed * Time.deltaTime
+        );
 
         if (Vector3.Distance(transform.position, sidePos) < 0.05f)
         {
@@ -95,38 +139,40 @@ public class RaycastAvoidanceMover : MonoBehaviour
     void ReturnToLane()
     {
         transform.position = Vector3.MoveTowards(
-            transform.position, lanePos, returnSpeed * Time.deltaTime);
+            transform.position,
+            lanePos,
+            returnSpeed * Time.deltaTime
+        );
 
         if (Vector3.Distance(transform.position, lanePos) < 0.05f)
         {
-            self.externallyControlled = false;
-            self.ResumeAgent();
+            if (self) self.externallyControlled = false;
+            if (aco) aco.enabled = true;
+            if (self) self.enabled = true;
+
+            if (selfUI) selfUI.status = "In Progress";
             state = State.Idle;
-
-            selfUI.status = "In Progress";
-
-            
         }
     }
+
     void OnDrawGizmos()
-{
-    if (!Application.isPlaying) return;
+    {
+        if (!Application.isPlaying) return;
 
-    Vector3 origin = transform.position + Vector3.up * 0.4f;
+        Vector3 origin = transform.position + Vector3.up * 0.4f;
 
-    Gizmos.color = Color.yellow;
-    Gizmos.DrawLine(origin, origin + transform.forward * rayDistance);
+        Gizmos.color = Color.green;
+        Gizmos.DrawLine(origin, origin + transform.forward * frontRayDistance);
 
-    Gizmos.color = Color.red;
-    Gizmos.DrawLine(origin, origin + (transform.forward + transform.right * 0.5f).normalized * rayDistance);
-    Gizmos.DrawLine(origin, origin + (transform.forward - transform.right * 0.5f).normalized * rayDistance);
+        Gizmos.color = Color.blue;
+        Gizmos.DrawLine(origin, origin - transform.forward * backRayDistance);
 
-    Gizmos.color = Color.blue;
-    Gizmos.DrawSphere(sidePos, 0.25f);
+        Gizmos.color = Color.yellow;
+        Gizmos.DrawLine(origin, origin + (transform.forward + transform.right * 0.5f).normalized * sideRayDistance);
+        Gizmos.DrawLine(origin, origin + (transform.forward - transform.right * 0.5f).normalized * sideRayDistance);
 
-    Gizmos.color = Color.green;
-    Gizmos.DrawSphere(lanePos, 0.25f);
-}
-
-
+        Gizmos.color = Color.red;
+        Gizmos.DrawLine(origin, origin + (-transform.forward + transform.right * 0.5f).normalized * backRayDistance);
+        Gizmos.DrawLine(origin, origin + (-transform.forward - transform.right * 0.5f).normalized * backRayDistance);
+    }
 }
